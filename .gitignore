@@ -1,0 +1,6 @@
+node_modules/
+.env
+data/
+coverage/
+npm-debug.log*
+desafio-tecnico-web-scraping.md
