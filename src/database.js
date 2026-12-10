@@ -52,6 +52,7 @@ const SCHEMA = `
 export function openDatabase(path = './data/scraper.sqlite') {
   if (path !== ':memory:') mkdirSync(dirname(resolve(path)), { recursive: true });
   const db = new Database(path);
+  db.function('normalize_search_text', { deterministic: true }, (value) => value.normalize('NFC').toLowerCase().normalize('NFC'));
   db.pragma('foreign_keys = ON');
   if (path !== ':memory:') db.pragma('journal_mode = WAL');
   db.transaction(() => {

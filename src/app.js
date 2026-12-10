@@ -26,8 +26,11 @@ export async function buildApp({ repository, queue, logger = loggerOptions }) {
   await registerRoutes(app, { repository, queue });
 
   app.setErrorHandler((error, request, reply) => {
-    if (error.validation) {
+    if (error.validation || error.statusCode === 400) {
       return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'Request parameters are invalid.' });
+    }
+    if (error.statusCode >= 400 && error.statusCode < 500) {
+      return reply.code(error.statusCode).send({ error: 'REQUEST_ERROR', message: 'The request could not be processed.' });
     }
     request.log.error({ err: error }, 'Unhandled request error');
     return reply.code(500).send({ error: 'INTERNAL_ERROR', message: 'An unexpected error occurred.' });

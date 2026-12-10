@@ -133,19 +133,22 @@ export class QuoteRepository {
     const conditions = [];
     const params = [];
     if (author) {
-      conditions.push("LOWER(a.name) LIKE ? ESCAPE '\\'");
-      params.push(`%${this.escapeLike(author.toLocaleLowerCase('en'))}%`);
+      conditions.push("normalize_search_text(a.name) LIKE normalize_search_text(?) ESCAPE '\\'");
+      params.push(`%${this.escapeLike(author)}%`);
     }
     if (tag) {
       conditions.push(`EXISTS (
         SELECT 1 FROM quote_tags qt JOIN tags t ON t.id = qt.tag_id
-        WHERE qt.quote_id = q.id AND LOWER(t.name) = ?
+        WHERE qt.quote_id = q.id AND normalize_search_text(t.name) = normalize_search_text(?)
       )`);
-      params.push(tag.toLocaleLowerCase('en'));
+      params.push(tag);
     }
     if (q) {
-      const pattern = `%${this.escapeLike(q.toLocaleLowerCase('en'))}%`;
-      conditions.push("(LOWER(q.content) LIKE ? ESCAPE '\\' OR LOWER(a.name) LIKE ? ESCAPE '\\')");
+      const pattern = `%${this.escapeLike(q)}%`;
+      conditions.push(`(
+        normalize_search_text(q.content) LIKE normalize_search_text(?) ESCAPE '\\'
+        OR normalize_search_text(a.name) LIKE normalize_search_text(?) ESCAPE '\\'
+      )`);
       params.push(pattern, pattern);
     }
 

@@ -52,12 +52,7 @@ test('authenticates with a fresh CSRF token and cookie, then follows all pages',
       seen.sessionValid &&= request.headers.cookie?.includes('session=valid') === true;
       seen.pages.push(request.url);
       response.writeHead(200, { 'Content-Type': 'text/html' });
-      response.end(page('Second quote', '<li class="next"><a href="/alias">Next →</a></li>'));
-      return;
-    }
-    if (request.url === '/alias') {
-      response.writeHead(302, { Location: '/#top' });
-      response.end();
+      response.end(page('Second quote'));
       return;
     }
     response.writeHead(404).end();

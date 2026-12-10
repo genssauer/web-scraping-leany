@@ -5,7 +5,7 @@ API REST que autentica em [Quotes to Scrape](https://quotes.toscrape.com/), perc
 ## Tecnologias e arquitetura
 
 - Node.js 22, JavaScript ESM e Fastify 5.
-- `fetch` nativo com `tough-cookie` para manter sessão autenticada; Cheerio para ler HTML.
+- `fetch` nativo com `tough-cookie` para manter a sessão autenticada e `htmlparser2` com `css-select` para ler o HTML.
 - SQLite com `better-sqlite3`; os dados são normalizados em autores, citações, tags e uma relação muitos-para-muitos.
 - Swagger UI em `/docs` e testes com `node:test`.
 - A API registra cada coleta antes de enfileirá-la. Um worker serial em background processa as coletas sem manter a requisição HTTP aberta.
@@ -86,7 +86,7 @@ Resposta `202 Accepted`:
 curl http://localhost:3000/scraping/9a75dc85-9d36-48cc-8f4f-e0cad3c27b28
 ```
 
-O status será `queued`, `running`, `completed` ou `failed`. O recurso inclui início e término, páginas processadas, registros encontrados e inseridos/atualizados, além de erros sanitizados.
+O status será `queued`, `running`, `completed` ou `failed`. O recurso inclui início e término, páginas processadas e registros encontrados e gravados. Ao finalizar, o campo `errors` inclui as falhas que motivaram novas tentativas e, quando houver, o erro que encerrou a execução. Uma coleta que se recupera de uma falha mantém o status `completed`.
 
 ### Consultar citações
 
@@ -106,13 +106,15 @@ curl http://localhost:3000/health
 - `sort`: `collectedAt`, `author` ou `text` (padrão `collectedAt`).
 - `order`: `asc` ou `desc` (padrão `desc`).
 
+Os filtros por autor e tag e a busca textual preservam os acentos, ignoram diferenças de caixa e aceitam formas Unicode equivalentes.
+
 Parâmetros inválidos retornam `400`; IDs inexistentes retornam `404`. `/health` também verifica a conexão com SQLite e responde `503` caso o banco não esteja disponível.
 
 ## Persistência e coleta
 
 Citações são deduplicadas por hash do texto e autor normalizados. As tags são atualizadas em cada coleta, e cada citação preserva `firstCollectedAt` e atualiza `lastUpdatedAt`/`collectedAt`. A URL do Goodreads é coletada do HTML de cada citação. Em bancos criados com a versão anterior, os links do Goodreads são preenchidos na próxima coleta autenticada.
 
-O scraper lê o formulário de login para obter o token CSRF, envia as credenciais e verifica a sessão autenticada em cada página. A paginação segue o link `Next` e registra as URLs efetivas já visitadas. Falhas transitórias de rede e respostas HTTP 429/5xx recebem novas tentativas limitadas. A perda da sessão, respostas inválidas e alterações na estrutura HTML encerram a execução com erro registrado.
+O scraper lê o formulário de login para obter o token CSRF, envia as credenciais e verifica a sessão autenticada em cada página. A paginação segue o link `Next` e registra as URLs efetivas já visitadas. Se o próximo link voltar a uma página processada, a execução termina com `PAGINATION_LOOP`. Falhas transitórias de rede e respostas HTTP 429/5xx recebem novas tentativas limitadas. A perda da sessão, respostas inválidas e alterações na estrutura HTML encerram a execução com erro registrado.
 
 Cada página e seus contadores são gravados em uma transação. Se a gravação falhar, o status indica falha e os contadores distinguem as citações encontradas das já gravadas.
 

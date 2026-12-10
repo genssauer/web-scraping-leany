@@ -1,19 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { buildApp } from '../src/app.js';
 import { openDatabase } from '../src/database.js';
 import { QuoteRepository } from '../src/repository.js';
 import { ScrapingQueue } from '../src/scraping-queue.js';
+import { AuthenticatedScraper } from '../src/scraper/authenticated-scraper.js';
 
 const logger = { info() {}, error() {} };
 
 async function waitForRun(app, statusUrl) {
-  for (let attempt = 0; attempt < 20; attempt += 1) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
     const status = await app.inject({ method: 'GET', url: statusUrl });
     const run = status.json();
     if (run.status === 'completed' || run.status === 'failed') return run;
-    await delay(5);
+    await delay(20);
   }
   assert.fail('Scraping run did not finish');
 }
@@ -47,6 +50,21 @@ test('serves health, validates filters and reports completed background runs', a
     assert.equal(invalid.json().error, 'VALIDATION_ERROR');
     assert.equal((await app.inject('/quotes?page=1e20')).statusCode, 400);
     assert.equal((await app.inject('/quotes/9007199254740993')).statusCode, 400);
+    const invalidJson = await app.inject({
+      method: 'POST',
+      url: '/scraping',
+      headers: { 'content-type': 'application/json' },
+      payload: '{',
+    });
+    assert.equal(invalidJson.statusCode, 400);
+    assert.equal(invalidJson.json().error, 'VALIDATION_ERROR');
+    const unsupported = await app.inject({
+      method: 'POST',
+      url: '/scraping',
+      headers: { 'content-type': 'application/xml' },
+      payload: '<request/>',
+    });
+    assert.equal(unsupported.statusCode, 415);
 
     const started = await app.inject({ method: 'POST', url: '/scraping' });
     assert.equal(started.statusCode, 202);
@@ -74,6 +92,97 @@ test('serves health, validates filters and reports completed background runs', a
   } finally {
     await app.close();
     repository.close();
+  }
+});
+
+test('matches Unicode case and equivalent accents in quote filters and search', async () => {
+  const repository = new QuoteRepository(openDatabase(':memory:'));
+  const app = await buildApp({ repository, queue: { enqueue() {} }, logger: false });
+  try {
+    const id = repository.saveQuote({ text: 'Ótima citação. 100% certa.', author: 'Émile Zola', tags: ['Ética'] });
+    repository.saveQuote({ text: 'Otima citacao. 1000 certezas.', author: 'Emile Zola', tags: ['Etica'] });
+
+    for (const filters of [
+      { author: 'Émile' },
+      { author: 'e\u0301mile' },
+      { tag: 'ética' },
+      { q: 'ótima' },
+      { q: 'émile' },
+      { q: '100%' },
+    ]) {
+      const response = await app.inject(`/quotes?${new URLSearchParams(filters)}`);
+      assert.equal(response.statusCode, 200);
+      assert.deepEqual(response.json().data.map((quote) => quote.id), [id]);
+    }
+  } finally {
+    await app.close();
+    repository.close();
+  }
+});
+
+test('reports recovered errors, exhausted retries and pagination loops in the run history', async () => {
+  const renderPage = (text, next = '') => `<a href="/logout">Logout</a>
+    <div class="quote"><span class="text">${text}</span><small class="author">Author</small>
+      <a href="/author/Author/">About</a>
+    </div>
+    ${next && `<li class="next"><a href="${next}">Next</a></li>`}`;
+  let scenario;
+  let pageRequests;
+  const upstream = createServer((request, response) => {
+    if (request.url === '/login') {
+      return response.end(request.method === 'GET' ? '<input name="csrf_token" value="fresh">' : 'ok');
+    }
+    if (request.url === '/') return response.end(renderPage('First quote', '/page/2/'));
+    if (request.url === '/alias') return response.writeHead(302, { Location: '/#top' }).end();
+    if (request.url === '/page/2/') {
+      pageRequests += 1;
+      if (scenario === 'exhausted' || (scenario === 'recovered' && pageRequests === 1)) {
+        return response.writeHead(503).end('Temporary failure');
+      }
+      return response.end(renderPage('Second quote', scenario === 'loop' ? '/alias' : ''));
+    }
+    response.writeHead(404).end();
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  const repository = new QuoteRepository(openDatabase(':memory:'));
+  const scraper = new AuthenticatedScraper({
+    baseUrl: `http://127.0.0.1:${upstream.address().port}`,
+    username: 'test',
+    password: 'test',
+    delayMs: 0,
+    retries: 1,
+  });
+  const queue = new ScrapingQueue({ repository, scraper, logger });
+  const app = await buildApp({ repository, queue, logger: false });
+  try {
+    for (const expected of [
+      { scenario: 'recovered', status: 'completed', counts: 2, errors: ['EXTERNAL_REQUEST_RETRIED'], requests: 2 },
+      { scenario: 'exhausted', status: 'failed', counts: 1, errors: ['EXTERNAL_REQUEST_RETRIED', 'PAGE_UNAVAILABLE'], requests: 2 },
+      { scenario: 'loop', status: 'failed', counts: 2, errors: ['PAGINATION_LOOP'], requests: 1 },
+    ]) {
+      scenario = expected.scenario;
+      pageRequests = 0;
+      const started = await app.inject({ method: 'POST', url: '/scraping' });
+      const run = await waitForRun(app, started.json().statusUrl);
+      assert.equal(run.status, expected.status, scenario);
+      assert.equal(run.pagesProcessed, expected.counts, scenario);
+      assert.equal(run.recordsFound, expected.counts, scenario);
+      assert.equal(run.recordsUpserted, expected.counts, scenario);
+      assert.deepEqual(run.errors.map((error) => error.code), expected.errors, scenario);
+      assert.equal(pageRequests, expected.requests, scenario);
+      if (scenario !== 'loop') {
+        assert.equal(run.errors[0].status, 503);
+        assert.equal(run.errors[0].attempt, 1);
+        assert.ok(run.errors[0].at);
+      }
+    }
+    const quotes = (await app.inject('/quotes')).json();
+    assert.equal(quotes.pagination.total, 2);
+  } finally {
+    await app.close();
+    repository.close();
+    await new Promise((resolve) => upstream.close(resolve));
   }
 });
 

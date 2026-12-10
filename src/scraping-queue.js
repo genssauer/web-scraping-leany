@@ -30,6 +30,7 @@ export class ScrapingQueue {
       const id = this.pending.shift();
       const startedAt = Date.now();
       let progress = { pagesProcessed: 0, recordsFound: 0, recordsUpserted: 0 };
+      const errors = [];
       try {
         this.repository.markRunStarted(id);
         this.logger.info({ runId: id }, 'Scraping run started');
@@ -40,13 +41,13 @@ export class ScrapingQueue {
           progress = savedProgress;
           this.logger.info({ runId: id, ...progress }, 'Scraping page processed');
           return quotes.length;
-        });
-        this.repository.finishRun(id, 'completed', result);
+        }, { runId: id, onRetry: (event) => errors.push(event) });
+        this.repository.finishRun(id, 'completed', result, errors);
         this.logger.info({ runId: id, durationMs: Date.now() - startedAt, ...result }, 'Scraping run completed');
       } catch (error) {
         const safeError = { ...describeRunError(error), at: new Date().toISOString() };
         try {
-          this.repository.finishRun(id, 'failed', progress, [safeError]);
+          this.repository.finishRun(id, 'failed', progress, [...errors, safeError]);
         } catch {
           this.logger.error({ runId: id }, 'Could not persist the failed scraping run status');
         }

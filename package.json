@@ -17,9 +17,10 @@
     "@fastify/swagger": "^9.5.1",
     "@fastify/swagger-ui": "^6.1.5",
     "better-sqlite3": "^13.0.3",
-    "cheerio": "^1.0.0",
+    "css-select": "^7.0.0",
     "dotenv": "^16.4.7",
     "fastify": "^5.2.2",
+    "htmlparser2": "^12.0.0",
     "tough-cookie": "^6.0.1"
   }
 }

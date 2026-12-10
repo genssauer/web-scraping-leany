@@ -42,7 +42,7 @@ export class AuthenticatedScraper {
     this.logger = logger;
   }
 
-  async requestWithRetry(request) {
+  async requestWithRetry(request, { runId, onRetry } = {}) {
     for (let attempt = 0; ; attempt += 1) {
       try {
         return await request();
@@ -53,7 +53,15 @@ export class AuthenticatedScraper {
           || TRANSIENT_CODES.has(error.code)
           || TRANSIENT_CODES.has(error.cause?.code);
         if (!retryable || attempt >= this.retries) throw error;
-        this.logger.warn?.({ attempt: attempt + 1, status: error.status, code: error.code }, 'Retrying external request');
+        const event = {
+          code: 'EXTERNAL_REQUEST_RETRIED',
+          message: 'An external request failed and will be retried.',
+          at: new Date().toISOString(),
+          attempt: attempt + 1,
+          status: error.status,
+        };
+        onRetry?.(event);
+        this.logger.warn?.({ runId, ...event }, 'Retrying external request');
         await wait(Math.min(250 * (2 ** attempt), 4000));
       }
     }
@@ -119,17 +127,18 @@ export class AuthenticatedScraper {
     };
   }
 
-  async scrape(onPage = async () => {}) {
+  async scrape(onPage = async () => {}, retryContext = {}) {
     if (!this.username || !this.password) {
       throw new ScraperError('CREDENTIALS_MISSING', 'Scraper credentials are not configured.');
     }
 
     const jar = new CookieJar();
     const client = this.createHttpSession(jar);
+    const request = (path, options) => this.requestWithRetry(() => client.request(path, options), retryContext);
 
     let loginPage;
     try {
-      ({ html: loginPage } = await this.requestWithRetry(() => client.request('/login')));
+      ({ html: loginPage } = await request('/login'));
     } catch {
       this.logger.warn?.({ code: 'LOGIN_PAGE_UNAVAILABLE' }, 'Scraper could not load the login page');
       throw new ScraperError('LOGIN_PAGE_UNAVAILABLE', 'Could not load the login page.');
@@ -148,14 +157,14 @@ export class AuthenticatedScraper {
       [csrf.csrfName]: csrf.csrfToken,
     });
     try {
-      await this.requestWithRetry(() => client.request('/login', {
+      await request('/login', {
         method: 'POST',
         body: form,
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
           'User-Agent': 'WebScrapingChallenge/1.0 (+educational project)',
         },
-      }));
+      });
     } catch {
       this.logger.warn?.({ code: 'AUTHENTICATION_FAILED' }, 'Scraper login request failed');
       throw new ScraperError('AUTHENTICATION_FAILED', 'The platform rejected the login request.');
@@ -163,7 +172,7 @@ export class AuthenticatedScraper {
 
     let home;
     try {
-      home = await this.requestWithRetry(() => client.request('/'));
+      home = await request('/');
     } catch {
       this.logger.warn?.({ code: 'SESSION_VALIDATION_FAILED' }, 'Scraper could not validate the session');
       throw new ScraperError('SESSION_VALIDATION_FAILED', 'Could not validate the authenticated session.');
@@ -175,6 +184,11 @@ export class AuthenticatedScraper {
     this.logger.info?.({ status: 'success' }, 'Scraper authentication validated');
 
     const visited = new Set();
+    const assertUnvisited = (url) => {
+      if (visited.has(url)) {
+        throw new ScraperError('PAGINATION_LOOP', 'The next page points to a page that has already been processed.');
+      }
+    };
     const allowedOrigin = new URL(this.baseUrl).origin;
     let pageUrl = home.url;
     let page = home;
@@ -182,7 +196,8 @@ export class AuthenticatedScraper {
     let recordsFound = 0;
     let recordsUpserted = 0;
 
-    while (pageUrl && !visited.has(pageUrl)) {
+    while (pageUrl) {
+      assertUnvisited(pageUrl);
       const current = new URL(pageUrl);
       if (current.origin !== allowedOrigin) {
         throw new ScraperError('INVALID_PAGINATION_LINK', 'The pagination link points outside the scraping platform.');
@@ -191,7 +206,7 @@ export class AuthenticatedScraper {
       if (!page) {
         if (this.delayMs) await wait(this.delayMs);
         try {
-          page = await this.requestWithRetry(() => client.request(pageUrl));
+          page = await request(pageUrl);
         } catch {
           this.logger.warn?.({ code: 'PAGE_UNAVAILABLE', path: current.pathname }, 'Scraper could not load a page');
           throw new ScraperError('PAGE_UNAVAILABLE', `Could not load page ${current.pathname}.`);
@@ -200,7 +215,7 @@ export class AuthenticatedScraper {
       if (!isAuthenticatedHtml(page.html)) {
         throw new ScraperError('SESSION_EXPIRED', 'The platform stopped confirming the authenticated session.');
       }
-      if (visited.has(page.url)) break;
+      assertUnvisited(page.url);
       visited.add(page.url);
 
       let parsed;
