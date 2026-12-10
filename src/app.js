@@ -14,7 +14,7 @@ export async function buildApp({ repository, queue, logger = loggerOptions }) {
         description: 'Authenticated quote collection and query API.',
         version: '1.0.0',
       },
-      servers: [{ url: 'http://localhost:3000' }],
+      servers: [{ url: '/' }],
       tags: [
         { name: 'Scraping', description: 'Scraping execution control' },
         { name: 'Quotes', description: 'Collected quote queries' },

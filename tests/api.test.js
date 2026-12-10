@@ -89,6 +89,7 @@ test('serves health, validates filters and reports completed background runs', a
     const docs = await app.inject({ method: 'GET', url: '/docs/json' });
     assert.equal(docs.statusCode, 200);
     assert.equal(docs.json().info.title, 'Web Scraping API');
+    assert.deepEqual(docs.json().servers, [{ url: '/' }]);
   } finally {
     await app.close();
     repository.close();

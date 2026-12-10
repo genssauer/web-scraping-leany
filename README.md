@@ -14,36 +14,38 @@ O fluxo está separado entre rotas HTTP, fila de execução, scraper/parser e re
 
 ## Pré-requisitos
 
-- Node.js 22 ou superior e npm.
-- Docker com Docker Compose (opcional, para executar em contêiner).
+- Node.js 22 ou superior e npm para rodar localmente, ou Docker com Docker Compose para rodar em contêiner.
+- `curl` e `jq` para seguir os exemplos da API no terminal. O Swagger também permite testar a API pelo navegador.
 - Acesso à rede para acessar Quotes to Scrape durante uma coleta real.
 
-## Configuração e execução local
+## Configuração
+
+Na raiz do repositório, crie o `.env` a partir do modelo.
 
 ```bash
-cd web-scraping
-cp .env.example .env
+test -f .env || cp .env.example .env
 ```
 
-Preencha `SCRAPER_USERNAME` e `SCRAPER_PASSWORD` no `.env` com credenciais fictícias aceitas pelo site de testes. As credenciais não são obrigatórias para iniciar a API; sem elas, uma execução de scraping será registrada como falha. Nunca versione o arquivo `.env`.
+Para testar no Quotes to Scrape, preencha `SCRAPER_USERNAME` e `SCRAPER_PASSWORD` no `.env` com valores fictícios, como `demo` e `demo-password`. Se algum deles estiver vazio, a API inicia normalmente e as coletas terminam com o erro `CREDENTIALS_MISSING`. Mantenha o arquivo `.env` fora do Git.
+
+## Execução local
 
 ```bash
 npm ci
 npm start
 ```
 
-A API ficará disponível em `http://localhost:3000`; a documentação interativa fica em `http://localhost:3000/docs`. Para desenvolvimento com reinício automático, use `npm run dev`.
+A API fica em `http://localhost:3000` e a documentação interativa em `http://localhost:3000/docs`. Mantenha o servidor em execução e use outro terminal para testar a API. Para desenvolvimento com reinício automático, use `npm run dev`.
 
 ## Execução com Docker Compose
 
+Com o `.env` configurado, execute o comando na raiz do repositório. As duas formas de execução usam a porta 3000 por padrão. Encerre a execução local antes de iniciar o Compose nessa porta.
+
 ```bash
-cd web-scraping
-cp .env.example .env
-# Configure SCRAPER_USERNAME e SCRAPER_PASSWORD no .env
 docker compose up --build
 ```
 
-O serviço expõe a API na porta 3000 e mantém o arquivo SQLite em um volume Docker nomeado. O health check consulta `/health`.
+O Compose fixa `HOST=0.0.0.0`, `PORT=3000` e `DB_PATH=/data/scraper.sqlite` no contêiner. O SQLite fica em um volume nomeado, e o health check consulta `/health`. Use outro terminal para testar a API. Execute `docker compose down` para encerrar o serviço e manter o banco para a próxima inicialização.
 
 ## Variáveis de ambiente
 
@@ -64,10 +66,19 @@ Tokens CSRF e cookies são obtidos em cada execução e mantidos na sessão do s
 
 ## API
 
+Execute os blocos a seguir no mesmo terminal. Ajuste `BASE_URL` se estiver usando outra porta local.
+
+```bash
+BASE_URL=http://localhost:3000
+curl -fsS "$BASE_URL/health" | jq .
+```
+
 ### Iniciar uma coleta
 
 ```bash
-curl -X POST http://localhost:3000/scraping
+START_RESPONSE=$(curl -fsS -X POST "$BASE_URL/scraping")
+printf '%s\n' "$START_RESPONSE" | jq .
+RUN_URL=$(printf '%s\n' "$START_RESPONSE" | jq -er '.statusUrl')
 ```
 
 Resposta `202 Accepted`:
@@ -82,18 +93,30 @@ Resposta `202 Accepted`:
 
 ### Consultar o status
 
+Use o endereço retornado pela API para acompanhar a coleta por até um minuto.
+
 ```bash
-curl http://localhost:3000/scraping/9a75dc85-9d36-48cc-8f4f-e0cad3c27b28
+for attempt in $(seq 1 60); do
+  RUN_RESPONSE=$(curl -fsS "$BASE_URL$RUN_URL") || break
+  case "$(printf '%s\n' "$RUN_RESPONSE" | jq -r '.status')" in
+    completed|failed) break ;;
+  esac
+  sleep 1
+done
+printf '%s\n' "$RUN_RESPONSE" | jq .
 ```
 
 O status será `queued`, `running`, `completed` ou `failed`. O recurso inclui início e término, páginas processadas e registros encontrados e gravados. Ao finalizar, o campo `errors` inclui as falhas que motivaram novas tentativas e, quando houver, o erro que encerrou a execução. Uma coleta que se recupera de uma falha mantém o status `completed`.
 
 ### Consultar citações
 
+Quando o status for `completed`, filtre as citações e consulte o detalhe usando o ID retornado na listagem. Se a coleta ainda estiver em andamento, repita o bloco de status. Se terminar com `failed`, consulte o campo `errors`.
+
 ```bash
-curl 'http://localhost:3000/quotes?page=1&limit=20&author=Einstein&tag=thinking&q=world&sort=author&order=asc'
-curl http://localhost:3000/quotes/1
-curl http://localhost:3000/health
+QUOTES_RESPONSE=$(curl -fsS "$BASE_URL/quotes?page=1&limit=20&author=Einstein&tag=thinking&q=world&sort=author&order=asc")
+printf '%s\n' "$QUOTES_RESPONSE" | jq .
+QUOTE_ID=$(printf '%s\n' "$QUOTES_RESPONSE" | jq -er '.data[0].id')
+curl -fsS "$BASE_URL/quotes/$QUOTE_ID" | jq .
 ```
 
 `GET /quotes` aceita:
